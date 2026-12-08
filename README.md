@@ -40,9 +40,11 @@ line drawings.
   all handled.
 - 🎨 **Colour and invert.** Tint every character with the photo's colours, or draw light
   characters on dark paper.
-- ↔️ **20–300 columns.** Use few columns for bold, chunky art or many for fine detail.
+- 🔍 **Up to 1000 characters across.** Drag **Detail** from bold, chunky art (20 columns) to
+  photographic detail (1000). Zoom in to read every character.
 - 📤 **Export.** Copy the text, share it as text or as a PNG, or save the PNG to Photos
-  (`Pictures/S-Art`; Android 9 asks where to save).
+  (`Pictures/S-Art`; Android 9 asks where to save). Pick the image size, up to 64 megapixels, so
+  even the most detailed art keeps readable characters.
 - 🌗 **Lean.** One screen with Material 3, dynamic colour and dark theme. It remembers your
   settings between launches.
 
@@ -75,12 +77,35 @@ line drawings.
 suits night shots and dark mode. **Colour** inks each character with the photo's colour there and
 tints the paper behind it. *(Blocks preset, 80 columns.)*
 
-### Width: bold or detailed
+### Detail: from bold to photographic
 
-<img src="docs/images/width.jpg" alt="The cat photo at 40, 80 and 160 columns" width="100%">
+<img src="docs/images/detail.jpg" alt="An eagle photo next to its ASCII art at 60 columns and at 1000 columns" width="100%">
 
-The width slider sets how many characters fit across, from 20 to 300. Few columns give bold,
-graphic art you can read as text. Many columns bring back whiskers and fur.
+The **Detail** slider sets how many characters fit across, from 20 to 1000. Few characters give
+bold, graphic art you can read as text. Many characters reproduce the photo itself: from a
+distance, 1000 columns look like a pencil drawing. Zoom in and every feather is made of
+characters:
+
+<img src="docs/images/zoom.jpg" alt="Close-up of the 1000-column art: the eagle's head drawn with characters" width="100%">
+
+The slider is logarithmic, so the low end, where every column counts, stays precise. Pinch or
+double-tap to zoom until the characters are readable, at any detail. While they are too small
+to make out, the preview shows the art as it looks from a distance, which keeps it smooth with
+hundreds of thousands of characters.
+
+#### Image size
+
+Detailed art needs a large image to stay readable. The size button in the bottom bar shows the
+exact pixel size for the current art and lets you choose:
+
+| Size | Up to | Characters stay readable to about |
+|---|---|---|
+| **Standard** | 4096 px per side, 8 megapixels | 300 columns |
+| **Large** | 8192 px per side, 24 megapixels | 600 columns |
+| **Maximum** | 16384 px per side, 64 megapixels | 1000 columns |
+
+Images are drawn and compressed in strips, so even the largest needs only a few megabytes of
+memory.
 
 ### Your own characters
 
@@ -94,7 +119,8 @@ and CJK, are skipped and listed under the field.
 ### …or just text
 
 **Copy text** gives you plain characters you can paste into a chat, a code comment or a README,
-like this espresso at 64 columns:
+like this espresso at 64 columns. Art longer than about 100,000 characters is too big for the
+clipboard, so *Share as text* sends it as a `.txt` file instead.
 
 ```text
 @@@@@@@%%@@@@@%%#******#%%%##***######***************++++===::-:
@@ -123,8 +149,9 @@ like this espresso at 64 columns:
    your gallery, browser or chat app.
 2. **Pick the characters.** Tap a preset chip, or type your own characters in the field.
    S-Art shows the order it uses (light → dense).
-3. **Tune and export.** Drag **Width**, toggle **Colour** or **Invert**, then **Copy text**,
-   **Share** (as text or image) or **Save to Photos**.
+3. **Tune and export.** Drag **Detail**, toggle **Colour** or **Invert**, then **Copy text**,
+   **Share** (as text or image) or **Save to Photos**. The size button next to them sets how
+   large the image is.
 
 <details>
 <summary><b>Screen layout</b> (a sketch, not a screenshot)</summary>
@@ -144,9 +171,9 @@ like this espresso at 64 columns:
 │ │  .:-=+*#%@                     x │ │  type your own
 │ └──────────────────────────────────┘ │
 │ Light → dense:  .:-=+*#%@            │
-│ Width ────────o───── 100 × 45 [C][I] │  Colour · Invert toggles
+│ ───────o──────────── 100 × 45 [C][I] │  Detail · Colour · Invert
 ├──────────────────────────────────────┤
-│ [Copy]  [Share]  [Save]              │  text / image
+│ [Copy] [Share] [Save]  1,448 × 1,443 │  image size (px) menu
 └──────────────────────────────────────┘
 ```
 
@@ -187,11 +214,11 @@ Release builds (`./gradlew assembleRelease`) are minified with R8 but unsigned. 
 ### Run the tests
 
 ```bash
-./gradlew :core:test       # 41 engine tests, needs only a JDK (no Android SDK)
+./gradlew :core:test       # 65 engine tests, needs only a JDK (no Android SDK)
 ```
 
-They include regression tests on real photos that check tone fidelity, dithering, character usage
-and colour accuracy.
+They include regression tests on real photos (tone fidelity, dithering, character usage, colour
+accuracy), the detail scale, export sizing, the PNG encoder and a 1000-column conversion.
 
 ### Troubleshooting
 
@@ -219,22 +246,23 @@ JDK**. On the command line, point `JAVA_HOME` at JDK 17+.
 ## How it works
 
 ```text
-Uri ──ImageDecoder (≤1600 px, sRGB, EXIF-aware)──▶ SourceImage (ARGB + 8-bit luma)
+Uri ──ImageDecoder (≤2560 px, sRGB, EXIF-aware)──▶ SourceImage (ARGB + 8-bit luma)
                                                       │  once per photo
      charset ─GlyphInkMeter─▶ CharRamp (chars + tones) │
                                          ▼            ▼
    AsciiConverter.convert: area average → contrast stretch → sharpen → nearest tone / dither
-                                         │  ~10 ms for 1600×1200 → 300 columns, all features (JVM)
+                                         │  ~35 ms for 2560×1920 → 1000 columns (desktop JVM)
                                          ▼
-       AsciiArt (+ cell colours) ──▶ preview (Canvas, zoomable) · text · PNG (same renderer)
+       AsciiArt (+ cell colours) ──▶ preview (zoomable) · text · PNG (same renderer, in strips)
 ```
 
 <details>
 <summary><b>The pipeline, step by step</b></summary>
 
 - **Decoding.** `ImageDecoder` reads HEIF/AVIF, Ultra HDR and wide-gamut photos and applies EXIF
-  rotation. It decodes straight to a software sRGB bitmap of at most 1600 px, so a 50-megapixel
-  photo is never held at full size.
+  rotation. It decodes straight to a software sRGB bitmap of at most 2560 px: even at 1000
+  columns every character averages several real pixels, and a 50-megapixel photo is never held at
+  full size.
 - **Area averaging.** Each cell is the mean of every pixel it covers, computed in a single pass
   over a byte array.
 - **Aspect correction.** Monospace cells are taller than wide (0.6 em × 1.32 em in the bundled
@@ -248,8 +276,14 @@ Uri ──ImageDecoder (≤1600 px, sRGB, EXIF-aware)──▶ SourceImage (ARGB
 - **Dithering.** Sets of six characters or fewer use serpentine Floyd–Steinberg error diffusion,
   which turns flat bands into smooth gradients.
 - **Colour.** Each character is inked with its cell's average colour, and the paper behind it moves
-  35% toward that colour. Each row is one `drawText` call, plus two nearest-neighbour bitmap draws
-  for the colour. It never draws character by character.
+  35% toward that colour, using two nearest-neighbour bitmap draws with one pixel per cell. Text
+  is drawn in runs of 32 characters, never character by character.
+- **Preview at any detail.** Only the characters on screen are drawn, in runs that start at fixed
+  columns, so the system's text layout cache keeps hitting while you pan. When characters would
+  be smaller than 3 px, the preview shows an overview instead: one pixel per cell, mixing paper
+  and ink by each character's measured ink, which is what the art looks like from a distance.
+- **Export in strips.** The image is drawn a few megapixels at a time and streamed to a PNG
+  encoder (`PngWriter`, with per-row filters), so a 64-megapixel image needs about 16 MB.
 - **One font everywhere.** JetBrains Mono is bundled, with ligatures off. The preview, the PNG
   export and the ink measurement all use it, so the art looks the same on every device. Exported
   PNGs put every cell on whole pixels, so block art tiles without hairline seams.
@@ -266,6 +300,10 @@ s-art/
 │       ├── SourceImage.kt      pixels + luma
 │       ├── CharRamp.kt         characters sorted by measured ink
 │       ├── AsciiConverter.kt   the conversion pipeline
+│       ├── Detail.kt           the logarithmic detail scale
+│       ├── ArtOverview.kt      the art seen from a distance
+│       ├── ImageSize.kt        export sizes and pixel layout
+│       ├── PngWriter.kt        streaming PNG encoder
 │       └── Presets.kt          Classic, Detailed, Blocks, Dots, Binary
 ├── app/                     Android app (Jetpack Compose)
 │   └── src/main/kotlin/app/sart/
@@ -313,14 +351,16 @@ regressing on two CC0 photos.
 
 | Part | State |
 |---|---|
-| Engine (`:core`) | ✅ Built and tested on the JVM: 41 tests pass, including real-photo regression tests |
+| Engine (`:core`) | ✅ Built and tested on the JVM: 65 tests pass, including real-photo regression tests |
 | Showcase images | ✅ Generated by the engine with the app's font, colour wash and whole-pixel cells |
-| Android app (`:app`) | ⚠️ Fully written but **not yet compiled or run on a device**, because it was developed without an Android SDK. The first build may need small fixes. Real screenshots will follow. |
+| Android app (`:app`) | ✅ Compiles without errors or warnings against the Android 17 framework classes and the exact AndroidX versions it uses |
+| Rendering | ✅ Checked with Android's own graphics library on the JVM (Robolectric): exports drawn in strips match a single full render pixel for pixel, and the preview draws visible cells exactly as a full render |
+| On a device | ⚠️ **Not yet built into an APK or run on a phone**, because it was developed without the Android SDK. Real screenshots will follow. |
 
 ## Credits
 
-- **Sample photos** from the [scikit-image](https://scikit-image.org/) sample data: `coffee` and
-  `chelsea` (CC0), and `rocket` (public domain, SpaceX).
+- **Sample photos** from the [scikit-image](https://scikit-image.org/) sample data: `coffee`,
+  `chelsea` and `eagle` (CC0; the eagle by Dayane Machado), and `rocket` (public domain, SpaceX).
 - **[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)**: SIL Open Font License 1.1, see
   [`JetBrainsMono-OFL.txt`](app/src/main/assets/licenses/JetBrainsMono-OFL.txt).
 - **[Material Symbols](https://github.com/google/material-design-icons)** icons: Apache License 2.0.

@@ -5,13 +5,17 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.graphics.RectF
+import app.sart.core.ArtOverview
 import app.sart.core.AsciiArt
-import kotlin.math.ceil
-import kotlin.math.floor
+import app.sart.core.ImageLayout
+import app.sart.core.ImageSize
+import app.sart.core.PngWriter
+import app.sart.core.Tint
+import java.io.OutputStream
 import kotlin.math.max
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import kotlin.math.min
 
 /** Ink and paper colours (ARGB). The preview and the exported PNG use the same pair. */
 data class ArtColors(val ink: Int, val paper: Int) {
@@ -46,18 +50,35 @@ class CellColors private constructor(
         fun of(art: AsciiArt, paper: Int): CellColors? {
             val colors = art.colors ?: return null
             val ink = Bitmap.createBitmap(colors, art.columns, art.rows, Bitmap.Config.ARGB_8888)
-            val washed = IntArray(colors.size) { mix(paper, colors[it], WASH) }
+            val washed = IntArray(colors.size) { Tint.mix(paper, colors[it], WASH) }
             val wash = Bitmap.createBitmap(washed, art.columns, art.rows, Bitmap.Config.ARGB_8888)
             return CellColors(ink, wash)
         }
+    }
+}
 
-        private fun mix(from: Int, to: Int, amount: Float): Int {
-            fun channel(shift: Int): Int {
-                val a = (from shr shift) and 0xFF
-                val b = (to shr shift) and 0xFF
-                return (a + (b - a) * amount).roundToInt() shl shift
-            }
-            return (0xFF shl 24) or channel(16) or channel(8) or channel(0)
+/**
+ * One conversion, ready for the preview: prepared off the main thread, so even the highest
+ * detail never stalls the UI.
+ */
+class PreparedArt private constructor(
+    val art: AsciiArt,
+    val colors: ArtColors,
+    val cellColors: CellColors?,
+    /**
+     * One pixel per character cell, in the tone the character gives its cell. The preview
+     * shows it, scaled smoothly, while characters are too small to read on screen.
+     */
+    val overview: Bitmap,
+) {
+    companion object {
+        /** [coverage]: the fraction of its cell a character inks (see [GlyphInkMeter]). */
+        fun prepare(art: AsciiArt, colors: ArtColors, coverage: (Char) -> Float): PreparedArt {
+            val pixels = ArtOverview.pixels(art, colors.ink, colors.paper, CellColors.WASH, coverage)
+            val overview = Bitmap.createBitmap(pixels, art.columns, art.rows, Bitmap.Config.ARGB_8888)
+            // Mipmaps keep the overview smooth when it is shown smaller than one pixel per cell.
+            overview.setHasMipMap(true)
+            return PreparedArt(art, colors, CellColors.of(art, colors.paper), overview)
         }
     }
 }
@@ -65,8 +86,9 @@ class CellColors private constructor(
 object AsciiRenderer {
 
     /**
-     * Draws [art] with its top-left corner at ([x], [y]): one `drawText` per row, plus two
-     * bitmap draws in colour mode.
+     * Draws the cells of [art] in [rows] × [columns] (clamped to the art), with the art's
+     * top-left corner at ([x], [y]). Only those characters are laid out and drawn, so the cost
+     * follows what is visible, not the size of the art.
      */
     fun draw(
         canvas: Canvas,
@@ -76,68 +98,115 @@ object AsciiRenderer {
         cellColors: CellColors? = null,
         x: Float = 0f,
         y: Float = 0f,
+        rows: IntRange = 0 until art.rows,
+        columns: IntRange = 0 until art.columns,
     ) {
+        val firstRow = max(0, rows.first)
+        val lastRow = min(art.rows - 1, rows.last)
+        val firstColumn = max(0, columns.first)
+        val lastColumn = min(art.columns - 1, columns.last)
+        if (firstRow > lastRow || firstColumn > lastColumn) return
+
         val size = paint.textSize
         val cellWidth = font.advanceEm * size * paint.textScaleX
         val lineHeight = font.lineHeightEm * size
-        val bounds = RectF(x, y, x + art.columns * cellWidth, y + art.rows * lineHeight)
+        val bounds = RectF(
+            x + firstColumn * cellWidth,
+            y + firstRow * lineHeight,
+            x + (lastColumn + 1) * cellWidth,
+            y + (lastRow + 1) * lineHeight,
+        )
 
         if (cellColors != null) {
-            canvas.drawBitmap(cellColors.wash, null, bounds, CELLS)
+            val cells = Rect(firstColumn, firstRow, lastColumn + 1, lastRow + 1)
+            canvas.drawBitmap(cellColors.wash, cells, bounds, CELLS)
             val layer = canvas.saveLayer(bounds, null)
-            drawRows(canvas, art, font, paint, x, y, lineHeight)
+            drawText(canvas, art, font, paint, x, y, cellWidth, lineHeight, firstRow..lastRow, firstColumn..lastColumn)
             // Keep the glyph shapes, take each cell's colour.
-            canvas.drawBitmap(cellColors.ink, null, bounds, COLOR_GLYPHS)
+            canvas.drawBitmap(cellColors.ink, cells, bounds, COLOR_GLYPHS)
             canvas.restoreToCount(layer)
         } else {
-            drawRows(canvas, art, font, paint, x, y, lineHeight)
-        }
-    }
-
-    private fun drawRows(canvas: Canvas, art: AsciiArt, font: AsciiFont, paint: Paint, x: Float, y: Float, lineHeight: Float) {
-        var baseline = y + font.ascentEm * paint.textSize
-        for (line in art.lines) {
-            canvas.drawText(line, x, baseline, paint)
-            baseline += lineHeight
+            drawText(canvas, art, font, paint, x, y, cellWidth, lineHeight, firstRow..lastRow, firstColumn..lastColumn)
         }
     }
 
     /**
-     * Renders [art] to a bitmap for sharing or saving. Text is as large as possible, up to
-     * [MAX_TEXT_PX], while keeping the image under [MAX_SIDE_PX] per side and [MAX_PIXELS] in
-     * total.
+     * Rows are drawn in chunks of [CHUNK] columns that always start at the same columns. While
+     * panning, the same chunks are drawn again, so the system's text layout cache keeps
+     * hitting, and chunks off screen are skipped.
      */
-    fun renderBitmap(art: AsciiArt, font: AsciiFont, colors: ArtColors): Bitmap {
-        val widthEm = art.columns * font.advanceEm + 2 * MARGIN_EM
-        val heightEm = art.rows * font.lineHeightEm + 2 * MARGIN_EM
-        val fitted = minOf(
-            MAX_TEXT_PX,
-            MAX_SIDE_PX / widthEm,
-            MAX_SIDE_PX / heightEm,
-            sqrt(MAX_PIXELS / (widthEm * heightEm)),
-        )
-        // Every cell gets whole-pixel edges: an exact line height, and a horizontal text scale
-        // (at most a few percent) that makes the advance an integer. Block characters (█ ▓ ▒ ░)
-        // then tile with no hairline seams between rows or columns.
-        val lineHeightPx = max(1f, floor(font.lineHeightEm * fitted))
-        val textSize = lineHeightPx / font.lineHeightEm
-        val margin = ceil(MARGIN_EM * textSize)
-        val exactAdvance = font.advanceEm * textSize
-        var cellWidthPx = max(1f, exactAdvance.roundToInt().toFloat())
-        if (art.columns * cellWidthPx + 2 * margin > MAX_SIDE_PX) cellWidthPx = max(1f, floor(exactAdvance))
+    private fun drawText(
+        canvas: Canvas,
+        art: AsciiArt,
+        font: AsciiFont,
+        paint: Paint,
+        x: Float,
+        y: Float,
+        cellWidth: Float,
+        lineHeight: Float,
+        rows: IntRange,
+        columns: IntRange,
+    ) {
+        val firstChunk = columns.first / CHUNK * CHUNK
+        val ascent = font.ascentEm * paint.textSize
+        for (r in rows) {
+            val line = art.lines[r]
+            val baseline = y + ascent + r * lineHeight
+            var start = firstChunk
+            while (start <= columns.last) {
+                val end = min(start + CHUNK, art.columns)
+                canvas.drawText(line, start, end, x + start * cellWidth, baseline, paint)
+                start = end
+            }
+        }
+    }
 
-        val width = (art.columns * cellWidthPx + 2 * margin).toInt()
-        val height = (art.rows * lineHeightPx + 2 * margin).toInt()
-        val bitmap = Bitmap.createBitmap(
-            width.coerceIn(1, MAX_SIDE_PX.toInt()),
-            height.coerceIn(1, MAX_SIDE_PX.toInt()),
-            Bitmap.Config.ARGB_8888,
-        )
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(colors.paper)
-        val paint = font.newPaint(textSize, colors.ink).apply { textScaleX = cellWidthPx / exactAdvance }
-        draw(canvas, art, font, paint, CellColors.of(art, colors.paper), margin, margin)
-        return bitmap
+    /**
+     * Writes [art] as a PNG of the given [size] to [out].
+     *
+     * The image is rendered in horizontal strips of a few megapixels and streamed to a PNG
+     * encoder, so even the largest size (64 megapixels) needs only a few megabytes of memory.
+     * [checkCancelled] is called before every strip; throw from it to stop.
+     */
+    fun writePng(
+        art: AsciiArt,
+        font: AsciiFont,
+        colors: ArtColors,
+        size: ImageSize,
+        out: OutputStream,
+        checkCancelled: () -> Unit = {},
+    ) {
+        val layout = ImageLayout.plan(art.columns, art.rows, font.advanceEm, font.lineHeightEm, size)
+        val paint = font.newPaint(layout.textSize, colors.ink).apply { textScaleX = layout.textScaleX(font.advanceEm) }
+        val cellColors = CellColors.of(art, colors.paper)
+        val stripHeight = (STRIP_PIXELS / layout.width).coerceIn(1, layout.height)
+        val strip = Bitmap.createBitmap(layout.width, stripHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(strip)
+        val pixels = IntArray(layout.width * stripHeight)
+        val margin = layout.margin.toFloat()
+        try {
+            PngWriter(out, layout.width, layout.height).use { png ->
+                var top = 0
+                while (top < layout.height) {
+                    checkCancelled()
+                    val height = min(stripHeight, layout.height - top)
+                    canvas.drawColor(colors.paper)
+                    canvas.save()
+                    canvas.translate(0f, -top.toFloat())
+                    // The text rows in this strip, plus one on either side for glyphs that
+                    // reach past their cell.
+                    val firstRow = Math.floorDiv(top - layout.margin, layout.lineHeight) - 1
+                    val lastRow = Math.floorDiv(top + height - layout.margin, layout.lineHeight) + 1
+                    draw(canvas, art, font, paint, cellColors, margin, margin, firstRow..lastRow)
+                    canvas.restore()
+                    strip.getPixels(pixels, 0, layout.width, 0, 0, layout.width, height)
+                    for (y in 0 until height) png.writeRow(pixels, y * layout.width)
+                    top += height
+                }
+            }
+        } finally {
+            strip.recycle()
+        }
     }
 
     /** Nearest-neighbour scaling: one sharp-edged block of colour per character cell. */
@@ -148,8 +217,8 @@ object AsciiRenderer {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
     }
 
-    private const val MARGIN_EM = 1f
-    private const val MAX_TEXT_PX = 24f
-    private const val MAX_SIDE_PX = 4096f
-    private const val MAX_PIXELS = 8_000_000f
+    private const val CHUNK = 32
+
+    /** Pixels per export strip: 8 MB as a bitmap, the same again as an IntArray. */
+    private const val STRIP_PIXELS = 2_000_000
 }

@@ -11,11 +11,12 @@ import kotlin.math.roundToInt
 object ImageLoader {
 
     /**
-     * Longest side after decoding. That gives at least 5 px per cell at the widest setting
-     * (300 columns) and keeps every conversion in the low milliseconds. A 50-megapixel photo
-     * is never held at full size.
+     * Longest side after decoding. At the highest detail (1000 columns) every character still
+     * averages several real pixels (about 2.5 × 5.6 px in a landscape photo), and the decoded
+     * copy needs about 25 MB. A 50-megapixel photo is never held at full size. A conversion
+     * reads every pixel once: about 35 ms for 2560 × 1920 on a desktop JVM.
      */
-    const val MAX_SIDE_PX = 1600
+    const val MAX_SIDE_PX = 2560
 
     /**
      * Decodes [uri] into a downsampled [SourceImage]. ImageDecoder handles what phone photos

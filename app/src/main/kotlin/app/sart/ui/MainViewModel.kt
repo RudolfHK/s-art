@@ -3,7 +3,6 @@ package app.sart.ui
 import android.app.Application
 import android.content.ContentValues
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,6 +22,8 @@ import app.sart.core.AsciiArt
 import app.sart.core.AsciiConverter
 import app.sart.core.AsciiOptions
 import app.sart.core.CharRamp
+import app.sart.core.Detail
+import app.sart.core.ImageSize
 import app.sart.core.SourceImage
 import app.sart.data.ImageLoader
 import app.sart.data.SettingsStore
@@ -30,9 +31,11 @@ import app.sart.render.ArtColors
 import app.sart.render.AsciiFont
 import app.sart.render.AsciiRenderer
 import app.sart.render.GlyphInkMeter
+import app.sart.render.PreparedArt
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.io.Writer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -67,17 +70,33 @@ data class UiState(
     val hasImage: Boolean = false,
     val loading: Boolean = false,
     val exporting: Boolean = false,
-    /** The current conversion; stays on screen while the charset is temporarily invalid. */
-    val art: AsciiArt? = null,
+    /** Size of shared and saved images. */
+    val imageSize: ImageSize = ImageSize.STANDARD,
+    /** The current conversion, ready to draw; stays on screen while the charset is temporarily invalid. */
+    val prepared: PreparedArt? = null,
 ) {
     val colors: ArtColors get() = ArtColors.forInvert(invert)
+    val art: AsciiArt? get() = prepared?.art
+
+    /** Too long to copy or share as plain text: see [MAX_INLINE_TEXT_CHARS]. */
+    val textTooLong: Boolean get() = art?.let { it.rows.toLong() * (it.columns + 1) > MAX_INLINE_TEXT_CHARS } ?: false
 }
+
+/**
+ * Clipboard contents and shared text travel through a single binder transaction, which fails
+ * above about 1 MB (2 bytes per character). Longer art (for a typical photo, from about 400 to
+ * 550 columns) is shared as a text file instead and can't be copied.
+ */
+const val MAX_INLINE_TEXT_CHARS = 100_000
+
+private data class Status(val loading: Boolean, val exporting: Boolean, val imageSize: ImageSize)
 
 private data class Controls(val columns: Int, val invert: Boolean, val color: Boolean)
 
 sealed interface UiEvent {
     data class Message(@StringRes val text: Int) : UiEvent
-    data class ShareImage(val uri: Uri) : UiEvent
+    /** Hand [uri] (an image or a text file) to the share sheet. */
+    data class ShareFile(val uri: Uri, val mimeType: String) : UiEvent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -101,6 +120,7 @@ class MainViewModel(
     private val image = MutableStateFlow<SourceImage?>(null)
     private val loading = MutableStateFlow(false)
     private val exporting = MutableStateFlow(false)
+    private val imageSize = MutableStateFlow(settings.imageSize)
 
     private val events = Channel<UiEvent>(Channel.BUFFERED)
     val uiEvents: Flow<UiEvent> = events.receiveAsFlow()
@@ -113,12 +133,13 @@ class MainViewModel(
     private val controls = combine(columns, invert, color, ::Controls)
 
     /**
-     * Re-converts whenever the image or a setting changes. `mapLatest` drops stale work and the
-     * converter checks for cancellation on every row, so dragging the slider stays responsive.
+     * Re-converts whenever the image or a setting changes, and prepares the result for the
+     * preview, all off the main thread. `mapLatest` drops stale work and the converter checks
+     * for cancellation on every row, so dragging the slider stays responsive.
      *
      * Photo processing is automatic: outlines are sharpened, and short ramps are dithered.
      */
-    private val art: StateFlow<AsciiArt?> = combine(
+    private val prepared: StateFlow<PreparedArt?> = combine(
         image.filterNotNull(),
         parsedRamp.mapNotNull { it?.ramp }.distinctUntilChanged(),
         controls,
@@ -136,7 +157,9 @@ class MainViewModel(
         .mapLatest { (img, options) ->
             withContext(Dispatchers.Default) {
                 val context = currentCoroutineContext()
-                AsciiConverter.convert(img, options) { context.ensureActive() }
+                val art = AsciiConverter.convert(img, options) { context.ensureActive() }
+                context.ensureActive()
+                PreparedArt.prepare(art, ArtColors.forInvert(options.invert)) { c -> inkMeter.coverage(c) ?: 0f }
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -145,9 +168,9 @@ class MainViewModel(
         controls,
         parsedRamp,
         image,
-        combine(loading, exporting, ::Pair),
-        art,
-    ) { ctl, parsed, img, (isLoading, isExporting), currentArt ->
+        combine(loading, exporting, imageSize, ::Status),
+        prepared,
+    ) { ctl, parsed, img, status, currentArt ->
         UiState(
             columns = ctl.columns,
             invert = ctl.invert,
@@ -155,11 +178,12 @@ class MainViewModel(
             ramp = parsed?.ramp,
             rejected = parsed?.rejected.orEmpty(),
             hasImage = img != null,
-            loading = isLoading,
-            exporting = isExporting,
-            art = currentArt,
+            loading = status.loading,
+            exporting = status.exporting,
+            imageSize = status.imageSize,
+            prepared = currentArt,
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState(columns.value, invert.value, color.value))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState(columns.value, invert.value, color.value, imageSize = imageSize.value))
 
     private var loadJob: Job? = null
     private var loadGeneration = 0
@@ -176,7 +200,7 @@ class MainViewModel(
     }
 
     fun setColumns(value: Int) {
-        val clamped = value.coerceIn(SettingsStore.MIN_COLUMNS, SettingsStore.MAX_COLUMNS)
+        val clamped = value.coerceIn(Detail.MIN_COLUMNS, Detail.MAX_COLUMNS)
         if (clamped == columns.value) return
         columns.value = clamped
         settings.columns = clamped
@@ -190,6 +214,11 @@ class MainViewModel(
     fun setColor(value: Boolean) {
         color.value = value
         settings.color = value
+    }
+
+    fun setImageSize(value: ImageSize) {
+        imageSize.value = value
+        settings.imageSize = value
     }
 
     fun loadImage(uri: Uri) = loadImage(uri, reportFailure = true)
@@ -231,18 +260,26 @@ class MainViewModel(
         if (saved) loadImage(uri)
     }
 
-    fun shareImage() = export { art, colors ->
-        val dir = File(app.cacheDir, SHARED_DIR).apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() } // only the latest export is kept
-        val file = File(dir, "ascii-art-${System.currentTimeMillis()}.png")
-        file.outputStream().use { writePng(art, colors, it) }
-        events.send(UiEvent.ShareImage(FileProvider.getUriForFile(app, fileProviderAuthority, file)))
+    fun shareImage() = export { art, colors, size ->
+        val file = newSharedFile("png")
+        file.outputStream().buffered().use { writePng(art, colors, size, it) }
+        events.send(UiEvent.ShareFile(FileProvider.getUriForFile(app, fileProviderAuthority, file), "image/png"))
+    }
+
+    /**
+     * Shares the art as plain text: inline when it is short enough, otherwise as a `.txt` file
+     * (see [MAX_INLINE_TEXT_CHARS]). The screen handles the inline case itself.
+     */
+    fun shareTextFile() = export { art, _, _ ->
+        val file = newSharedFile("txt")
+        file.bufferedWriter(Charsets.UTF_8).use { writeText(art, it) }
+        events.send(UiEvent.ShareFile(FileProvider.getUriForFile(app, fileProviderAuthority, file), "text/plain"))
     }
 
     /** Android 9: the user picked a destination with the system file picker. */
-    fun saveImage(target: Uri) = export { art, colors ->
+    fun saveImage(target: Uri) = export { art, colors, size ->
         val stream = app.contentResolver.openOutputStream(target) ?: throw IOException("Cannot write $target")
-        stream.use { writePng(art, colors, it) }
+        stream.buffered().use { writePng(art, colors, size, it) }
         events.send(UiEvent.Message(R.string.msg_saved))
     }
 
@@ -251,7 +288,7 @@ class MainViewModel(
      * the app's own images to MediaStore.
      */
     @RequiresApi(Build.VERSION_CODES.Q)
-    fun saveToPhotos() = export { art, colors ->
+    fun saveToPhotos() = export { art, colors, size ->
         val resolver = app.contentResolver
         val details = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "ascii-art-${System.currentTimeMillis()}.png")
@@ -263,7 +300,7 @@ class MainViewModel(
         val uri = resolver.insert(collection, details) ?: throw IOException("MediaStore refused the image")
         try {
             val stream = resolver.openOutputStream(uri) ?: throw IOException("Cannot write $uri")
-            stream.use { writePng(art, colors, it) }
+            stream.buffered().use { writePng(art, colors, size, it) }
             resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             resolver.delete(uri, null, null) // never leave a broken entry in the gallery
@@ -272,14 +309,14 @@ class MainViewModel(
         events.send(UiEvent.Message(R.string.msg_saved_to_photos))
     }
 
-    private fun export(block: suspend (AsciiArt, ArtColors) -> Unit) {
+    private fun export(block: suspend (AsciiArt, ArtColors, ImageSize) -> Unit) {
         val current = state.value
-        val art = current.art ?: return
+        val prepared = current.prepared ?: return
         if (exporting.value) return
         exporting.value = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { block(art, current.colors) }
+                withContext(Dispatchers.IO) { block(prepared.art, prepared.colors, current.imageSize) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -290,13 +327,23 @@ class MainViewModel(
         }
     }
 
-    private fun writePng(art: AsciiArt, colors: ArtColors, out: OutputStream) {
-        val bitmap = AsciiRenderer.renderBitmap(art, font, colors)
-        try {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("PNG encoding failed")
-        } finally {
-            bitmap.recycle()
+    private suspend fun writePng(art: AsciiArt, colors: ArtColors, size: ImageSize, out: OutputStream) {
+        val context = currentCoroutineContext()
+        AsciiRenderer.writePng(art, font, colors, size, out) { context.ensureActive() }
+    }
+
+    private fun writeText(art: AsciiArt, out: Writer) {
+        art.lines.forEachIndexed { i, line ->
+            if (i > 0) out.write("\n")
+            out.write(line)
         }
+    }
+
+    /** A new file for the share sheet; only the latest export is kept. */
+    private fun newSharedFile(extension: String): File {
+        val dir = File(app.cacheDir, SHARED_DIR).apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        return File(dir, "ascii-art-${System.currentTimeMillis()}.$extension")
     }
 
     private val fileProviderAuthority get() = "${app.packageName}.fileprovider"

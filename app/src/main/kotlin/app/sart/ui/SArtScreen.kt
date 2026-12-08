@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,11 +43,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,9 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -70,10 +76,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sart.R
+import app.sart.core.Detail
+import app.sart.core.ImageLayout
+import app.sart.core.ImageSize
 import app.sart.core.Presets
-import app.sart.data.SettingsStore
 import app.sart.ui.theme.MonoTextStyle
-import kotlin.math.roundToInt
+import java.text.NumberFormat
 import kotlinx.coroutines.launch
 
 private class Preset(val nameRes: Int, val chars: String)
@@ -125,9 +133,9 @@ fun SArtScreen(viewModel: MainViewModel) {
         viewModel.uiEvents.collect { event ->
             when (event) {
                 is UiEvent.Message -> showMessage(event.text)
-                is UiEvent.ShareImage -> context.startShare(
+                is UiEvent.ShareFile -> context.startShare(
                     Intent(Intent.ACTION_SEND)
-                        .setType("image/png")
+                        .setType(event.mimeType)
                         .putExtra(Intent.EXTRA_STREAM, event.uri)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         .apply { clipData = ClipData.newRawUri(null, event.uri) },
@@ -155,13 +163,28 @@ fun SArtScreen(viewModel: MainViewModel) {
             if (art != null) {
                 ExportBar(
                     exporting = state.exporting,
+                    imageSize = state.imageSize,
+                    imageSizes = remember(art.columns, art.rows, viewModel.font) {
+                        ImageSize.entries.associateWith { size ->
+                            ImageLayout.plan(art.columns, art.rows, viewModel.font.advanceEm, viewModel.font.lineHeightEm, size)
+                        }
+                    },
+                    onImageSizeChange = viewModel::setImageSize,
                     onCopy = {
-                        context.copyToClipboard(art.toText())
-                        // Android 13+ confirms clipboard writes itself.
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) showMessage(R.string.msg_copied)
+                        if (state.textTooLong) {
+                            showMessage(R.string.msg_text_too_long_to_copy)
+                        } else {
+                            context.copyToClipboard(art.toText())
+                            // Android 13+ confirms clipboard writes itself.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) showMessage(R.string.msg_copied)
+                        }
                     },
                     onShareText = {
-                        context.startShare(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, art.toText()))
+                        if (state.textTooLong) {
+                            viewModel.shareTextFile()
+                        } else {
+                            context.startShare(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, art.toText()))
+                        }
                     },
                     onShareImage = viewModel::shareImage,
                     onSaveImage = onSaveImage,
@@ -178,7 +201,7 @@ fun SArtScreen(viewModel: MainViewModel) {
                 .imePadding(),
         ) {
             val preview = @Composable { modifier: Modifier ->
-                ArtPreview(state.art, state.colors, viewModel.font, state.loading, modifier.padding(12.dp))
+                ArtPreview(state.prepared, state.colors, viewModel.font, state.loading, modifier.padding(12.dp))
             }
             val controls = @Composable { modifier: Modifier ->
                 Controls(
@@ -310,16 +333,9 @@ private fun Controls(
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // The live "columns × rows" readout labels the slider; the name is for screen readers.
-            val widthLabel = stringResource(R.string.width)
-            Slider(
-                value = state.columns.toFloat(),
-                onValueChange = { onColumnsChange(it.roundToInt()) },
-                valueRange = SettingsStore.MIN_COLUMNS.toFloat()..SettingsStore.MAX_COLUMNS.toFloat(),
-                modifier = Modifier.weight(1f).semantics { contentDescription = widthLabel },
-            )
+            DetailSlider(state.columns, onColumnsChange, Modifier.weight(1f))
             Text(
-                text = stringResource(R.string.width_value, state.columns, state.art?.rows ?: 0),
+                text = stringResource(R.string.detail_value, state.columns, state.art?.rows ?: 0),
                 style = MonoTextStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
@@ -337,15 +353,45 @@ private fun Controls(
     }
 }
 
+/**
+ * Characters across, on a logarithmic scale (see [Detail]): precise at low detail, and still
+ * one drag to the top. The live "columns × rows" readout next to it labels it visually.
+ */
+@Composable
+private fun DetailSlider(columns: Int, onColumnsChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val sliderState = remember { SliderState(value = Detail.positionOf(columns)) }
+    // Follow outside changes (restored settings); while dragging, the thumb follows the finger.
+    LaunchedEffect(columns, sliderState.isDragging) {
+        if (!sliderState.isDragging) sliderState.value = Detail.positionOf(columns)
+    }
+    val label = stringResource(R.string.detail)
+    val value = pluralStringResource(R.plurals.detail_columns, columns, columns)
+    Slider(
+        state = sliderState,
+        onValueChange = { position ->
+            sliderState.value = position
+            onColumnsChange(Detail.columnsAt(position))
+        },
+        modifier = modifier.semantics {
+            contentDescription = label
+            stateDescription = value
+        },
+    )
+}
+
 @Composable
 private fun ExportBar(
     exporting: Boolean,
+    imageSize: ImageSize,
+    imageSizes: Map<ImageSize, ImageLayout>,
+    onImageSizeChange: (ImageSize) -> Unit,
     onCopy: () -> Unit,
     onShareText: () -> Unit,
     onShareImage: () -> Unit,
     onSaveImage: () -> Unit,
 ) {
     var shareMenu by remember { mutableStateOf(false) }
+    var sizeMenu by remember { mutableStateOf(false) }
     BottomAppBar(
         actions = {
             IconButton(onClick = onCopy) {
@@ -370,8 +416,61 @@ private fun ExportBar(
             IconButton(onClick = onSaveImage, enabled = !exporting) {
                 Icon(painterResource(R.drawable.ic_save), stringResource(R.string.action_save_image))
             }
+            if (exporting) {
+                CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(20.dp), strokeWidth = 2.dp)
+            }
+            Spacer(Modifier.weight(1f))
+
+            // Image size: the pixel size of shared and saved images, for this art.
+            Box {
+                val currentSize = pixelSize(imageSizes.getValue(imageSize))
+                val sizeDescription = stringResource(R.string.image_size_description, currentSize)
+                TextButton(
+                    onClick = { sizeMenu = true },
+                    modifier = Modifier.semantics { contentDescription = sizeDescription },
+                ) {
+                    Text(currentSize, style = MonoTextStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize))
+                }
+                DropdownMenu(expanded = sizeMenu, onDismissRequest = { sizeMenu = false }) {
+                    Text(
+                        stringResource(R.string.image_size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    for ((size, layout) in imageSizes) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(size.label)) },
+                            trailingIcon = {
+                                Text(pixelSize(layout), style = MonoTextStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize))
+                            },
+                            leadingIcon = {
+                                RadioButton(selected = size == imageSize, onClick = null)
+                            },
+                            onClick = {
+                                sizeMenu = false
+                                onImageSizeChange(size)
+                            },
+                        )
+                    }
+                }
+            }
         },
     )
+}
+
+private val ImageSize.label: Int
+    get() = when (this) {
+        ImageSize.STANDARD -> R.string.image_size_standard
+        ImageSize.LARGE -> R.string.image_size_large
+        ImageSize.MAXIMUM -> R.string.image_size_maximum
+    }
+
+/** "4096 × 2780" in the user's number format. */
+@Composable
+private fun pixelSize(layout: ImageLayout): String {
+    val format = remember { NumberFormat.getIntegerInstance() }
+    return stringResource(R.string.image_size_value, format.format(layout.width), format.format(layout.height))
 }
 
 private fun Context.copyToClipboard(text: String) {

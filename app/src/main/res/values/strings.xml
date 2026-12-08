@@ -15,7 +15,15 @@
     <string name="action_share_text">Share as text</string>
     <string name="action_share_image">Share as image</string>
     <string name="action_save_image">Save to Photos</string>
+    <string name="image_size">Image size</string>
+    <string name="image_size_description">Image size: %1$s</string>
+    <string name="image_size_standard">Standard</string>
+    <string name="image_size_large">Large</string>
+    <string name="image_size_maximum">Maximum</string>
+    <!-- Pixel size of an exported image, e.g. "4,096 × 2,780 px". -->
+    <string name="image_size_value">%1$s × %2$s px</string>
     <string name="preview_description">ASCII art preview, %1$d by %2$d characters. Pinch to zoom.</string>
+    <string name="zoom_to_read">Zoom in to read the characters</string>
 
     <!-- Controls -->
     <string name="characters">Characters</string>
@@ -24,8 +32,13 @@
     <string name="characters_order">Light → dense: %1$s</string>
     <string name="characters_rejected">Skipped (don\'t fit the grid): %1$s</string>
     <string name="characters_too_few">Enter at least two different characters</string>
-    <string name="width">Width</string>
-    <string name="width_value">%1$d × %2$d</string>
+    <string name="detail">Detail</string>
+    <!-- Characters across × rows, next to the Detail slider. -->
+    <string name="detail_value">%1$d × %2$d</string>
+    <plurals name="detail_columns">
+        <item quantity="one">%d character across</item>
+        <item quantity="other">%d characters across</item>
+    </plurals>
     <string name="invert">Invert</string>
     <string name="color">Colour</string>
 
@@ -40,7 +53,8 @@
     <string name="msg_saved">Image saved</string>
     <string name="msg_saved_to_photos">Saved to Photos (Pictures/S-Art)</string>
     <string name="msg_open_failed">Couldn\'t open that image</string>
-    <string name="msg_export_failed">Couldn\'t create the image</string>
+    <string name="msg_export_failed">Couldn\'t export the art. Please try again.</string>
+    <string name="msg_text_too_long_to_copy">Too long to copy at this detail. Use Share → Share as text to get a text file.</string>
     <string name="msg_no_camera">No camera app found</string>
     <string name="share_chooser_title">Share ASCII art</string>
 </resources>

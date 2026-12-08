@@ -2,6 +2,6 @@
 <paths>
     <!-- Photos taken with the camera app. -->
     <cache-path name="camera" path="camera/" />
-    <!-- PNG exports handed to the share sheet. -->
+    <!-- Exports (PNG images and text files) handed to the share sheet. -->
     <cache-path name="shared" path="shared/" />
 </paths>
