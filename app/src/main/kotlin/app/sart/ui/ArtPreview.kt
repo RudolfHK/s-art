@@ -39,6 +39,7 @@ import app.sart.core.AsciiArt
 import app.sart.render.ArtColors
 import app.sart.render.AsciiFont
 import app.sart.render.AsciiRenderer
+import app.sart.render.CellColors
 import kotlin.math.max
 import kotlin.math.min
 
@@ -89,6 +90,7 @@ private fun ZoomableArt(art: AsciiArt, colors: ArtColors, font: AsciiFont) {
         val artSize = Size(art.columns * font.advanceEm * textSize, art.rows * font.lineHeightEm * textSize)
         val currentArtSize by rememberUpdatedState(artSize)
         val paint = remember(font, textSize, colors.ink) { font.newPaint(textSize, colors.ink) }
+        val cellColors = remember(art, colors.paper) { CellColors.of(art, colors.paper) }
 
         fun clamp(candidate: Offset, atScale: Float, container: Size): Offset {
             val maxX = max(0f, (currentArtSize.width * atScale - container.width) / 2)
@@ -139,7 +141,7 @@ private fun ZoomableArt(art: AsciiArt, colors: ArtColors, font: AsciiFont) {
                     }
                     .semantics { contentDescription = description },
             ) {
-                drawIntoCanvas { canvas -> AsciiRenderer.draw(canvas.nativeCanvas, art, font, paint) }
+                drawIntoCanvas { canvas -> AsciiRenderer.draw(canvas.nativeCanvas, art, font, paint, cellColors) }
             }
         }
     }

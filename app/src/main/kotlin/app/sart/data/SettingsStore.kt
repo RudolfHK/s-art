@@ -22,6 +22,10 @@ class SettingsStore(context: Context) {
 
     fun setInvert(value: Boolean) = prefs.edit { putBoolean(KEY_INVERT, value) }
 
+    var color: Boolean
+        get() = prefs.getBoolean(KEY_COLOR, false)
+        set(value) = prefs.edit { putBoolean(KEY_COLOR, value) }
+
     companion object {
         const val MIN_COLUMNS = 20
         const val MAX_COLUMNS = 300
@@ -30,5 +34,6 @@ class SettingsStore(context: Context) {
         private const val KEY_CHARSET = "charset"
         private const val KEY_COLUMNS = "columns"
         private const val KEY_INVERT = "invert"
+        private const val KEY_COLOR = "color"
     }
 }

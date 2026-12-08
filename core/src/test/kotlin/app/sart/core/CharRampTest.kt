@@ -3,6 +3,7 @@ package app.sart.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -61,6 +62,37 @@ class CharRampTest {
             val parsed = CharRamp.fromInput(preset) { 0.5f }
             assertEquals(preset.length, parsed.ramp!!.size, "preset \"$preset\" lost characters")
         }
+    }
+
+    @Test
+    fun `tones are the measured coverage rescaled to 0 to 1`() {
+        val ramp = CharRamp.fromInput("@ #", meter).ramp!! // coverage 0.6, 0, 0.5
+        assertEquals(" #@", ramp.chars)
+        assertEquals(0f, ramp.tone(0))
+        assertEquals(0.5f / 0.6f, ramp.tone(1), 1e-6f)
+        assertEquals(1f, ramp.tone(2))
+    }
+
+    @Test
+    fun `tones span the full range even without a blank character`() {
+        val ramp = CharRamp.fromInput("01", meter).ramp!! // coverage 0.3 and 0.2
+        assertEquals("10", ramp.chars)
+        assertEquals(0f, ramp.tone(0))
+        assertEquals(1f, ramp.tone(1))
+    }
+
+    @Test
+    fun `indistinguishable glyphs fall back to even tone steps`() {
+        val ramp = CharRamp.fromInput("abc") { 0.4f }.ramp!!
+        assertEquals(listOf(0f, 0.5f, 1f), List(ramp.size) { ramp.tone(it) })
+    }
+
+    @Test
+    fun `only short ramps ask for dithering`() {
+        assertTrue(CharRamp.ofOrdered(Presets.BLOCKS).benefitsFromDithering)
+        assertTrue(CharRamp.ofOrdered(Presets.BINARY).benefitsFromDithering)
+        assertFalse(CharRamp.ofOrdered(Presets.CLASSIC).benefitsFromDithering)
+        assertFalse(CharRamp.ofOrdered(Presets.DETAILED).benefitsFromDithering)
     }
 
     @Test

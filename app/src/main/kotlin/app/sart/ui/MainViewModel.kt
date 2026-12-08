@@ -1,9 +1,14 @@
 package app.sart.ui
 
 import android.app.Application
+import android.content.ContentValues
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,7 +23,7 @@ import app.sart.core.AsciiArt
 import app.sart.core.AsciiConverter
 import app.sart.core.AsciiOptions
 import app.sart.core.CharRamp
-import app.sart.core.GrayImage
+import app.sart.core.SourceImage
 import app.sart.data.ImageLoader
 import app.sart.data.SettingsStore
 import app.sart.render.ArtColors
@@ -53,6 +58,8 @@ import kotlinx.coroutines.withContext
 data class UiState(
     val columns: Int,
     val invert: Boolean,
+    /** Characters tinted with the photo's colours (preview and image export; text stays plain). */
+    val color: Boolean = false,
     /** The usable characters, sorted light → dense; `null` while there are fewer than two. */
     val ramp: CharRamp? = null,
     /** Typed characters that cannot be drawn on the grid. */
@@ -65,6 +72,8 @@ data class UiState(
 ) {
     val colors: ArtColors get() = ArtColors.forInvert(invert)
 }
+
+private data class Controls(val columns: Int, val invert: Boolean, val color: Boolean)
 
 sealed interface UiEvent {
     data class Message(@StringRes val text: Int) : UiEvent
@@ -88,7 +97,8 @@ class MainViewModel(
 
     private val columns = MutableStateFlow(settings.columns)
     private val invert = MutableStateFlow(settings.invert(default = isNightMode(application)))
-    private val image = MutableStateFlow<GrayImage?>(null)
+    private val color = MutableStateFlow(settings.color)
+    private val image = MutableStateFlow<SourceImage?>(null)
     private val loading = MutableStateFlow(false)
     private val exporting = MutableStateFlow(false)
 
@@ -100,16 +110,29 @@ class MainViewModel(
         .mapLatest { input -> withContext(Dispatchers.Default) { CharRamp.fromInput(input, inkMeter::coverage) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val controls = combine(columns, invert, color, ::Controls)
+
     /**
      * Re-converts whenever the image or a setting changes. `mapLatest` drops stale work and the
      * converter checks for cancellation on every row, so dragging the slider stays responsive.
+     *
+     * Photo processing is automatic: outlines are sharpened, and short ramps are dithered.
      */
     private val art: StateFlow<AsciiArt?> = combine(
         image.filterNotNull(),
         parsedRamp.mapNotNull { it?.ramp }.distinctUntilChanged(),
-        columns,
-        invert,
-    ) { img, ramp, cols, inv -> img to AsciiOptions(cols, ramp, inv, font.cellAspect) }
+        controls,
+    ) { img, ramp, ctl ->
+        img to AsciiOptions(
+            columns = ctl.columns,
+            ramp = ramp,
+            invert = ctl.invert,
+            cellAspect = font.cellAspect,
+            sharpen = AsciiOptions.RECOMMENDED_SHARPEN,
+            dither = ramp.benefitsFromDithering,
+            color = ctl.color,
+        )
+    }
         .mapLatest { (img, options) ->
             withContext(Dispatchers.Default) {
                 val context = currentCoroutineContext()
@@ -119,15 +142,16 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val state: StateFlow<UiState> = combine(
-        combine(columns, invert, parsedRamp, ::Triple),
+        controls,
+        parsedRamp,
         image,
-        loading,
-        exporting,
+        combine(loading, exporting, ::Pair),
         art,
-    ) { (cols, inv, parsed), img, isLoading, isExporting, currentArt ->
+    ) { ctl, parsed, img, (isLoading, isExporting), currentArt ->
         UiState(
-            columns = cols,
-            invert = inv,
+            columns = ctl.columns,
+            invert = ctl.invert,
+            color = ctl.color,
             ramp = parsed?.ramp,
             rejected = parsed?.rejected.orEmpty(),
             hasImage = img != null,
@@ -135,7 +159,7 @@ class MainViewModel(
             exporting = isExporting,
             art = currentArt,
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState(columns.value, invert.value))
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState(columns.value, invert.value, color.value))
 
     private var loadJob: Job? = null
     private var loadGeneration = 0
@@ -163,6 +187,11 @@ class MainViewModel(
         settings.setInvert(value)
     }
 
+    fun setColor(value: Boolean) {
+        color.value = value
+        settings.color = value
+    }
+
     fun loadImage(uri: Uri) = loadImage(uri, reportFailure = true)
 
     private fun loadImage(uri: Uri, reportFailure: Boolean) {
@@ -183,10 +212,23 @@ class MainViewModel(
         }
     }
 
-    /** A fresh content URI the camera app can write a photo to. */
+    /**
+     * A fresh content URI for the camera app to write a photo to. It is kept in the saved state:
+     * the camera app often causes this activity to be recreated, or this process to be killed,
+     * before the photo comes back.
+     */
     fun newCameraUri(): Uri {
-        val file = File(File(app.cacheDir, CAMERA_DIR).apply { mkdirs() }, "photo.jpg")
-        return FileProvider.getUriForFile(app, fileProviderAuthority, file)
+        val dir = File(app.cacheDir, CAMERA_DIR).apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // only the latest capture is kept
+        val uri = FileProvider.getUriForFile(app, fileProviderAuthority, File(dir, "photo-${System.currentTimeMillis()}.jpg"))
+        savedState[KEY_PENDING_CAPTURE] = uri
+        return uri
+    }
+
+    /** The camera app returned; [saved] is `false` when the user backed out. */
+    fun onCameraResult(saved: Boolean) {
+        val uri = savedState.remove<Uri>(KEY_PENDING_CAPTURE) ?: return
+        if (saved) loadImage(uri)
     }
 
     fun shareImage() = export { art, colors ->
@@ -197,10 +239,37 @@ class MainViewModel(
         events.send(UiEvent.ShareImage(FileProvider.getUriForFile(app, fileProviderAuthority, file)))
     }
 
+    /** Android 9: the user picked a destination with the system file picker. */
     fun saveImage(target: Uri) = export { art, colors ->
         val stream = app.contentResolver.openOutputStream(target) ?: throw IOException("Cannot write $target")
         stream.use { writePng(art, colors, it) }
         events.send(UiEvent.Message(R.string.msg_saved))
+    }
+
+    /**
+     * Android 10+: straight into the gallery (Pictures/S-Art). No permission is needed to add
+     * the app's own images to MediaStore.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun saveToPhotos() = export { art, colors ->
+        val resolver = app.contentResolver
+        val details = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "ascii-art-${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$GALLERY_ALBUM")
+            put(MediaStore.Images.Media.IS_PENDING, 1) // hidden from other apps until complete
+        }
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = resolver.insert(collection, details) ?: throw IOException("MediaStore refused the image")
+        try {
+            val stream = resolver.openOutputStream(uri) ?: throw IOException("Cannot write $uri")
+            stream.use { writePng(art, colors, it) }
+            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null) // never leave a broken entry in the gallery
+            throw e
+        }
+        events.send(UiEvent.Message(R.string.msg_saved_to_photos))
     }
 
     private fun export(block: suspend (AsciiArt, ArtColors) -> Unit) {
@@ -234,6 +303,8 @@ class MainViewModel(
 
     private companion object {
         const val KEY_IMAGE_URI = "image_uri"
+        const val KEY_PENDING_CAPTURE = "pending_capture"
+        const val GALLERY_ALBUM = "S-Art"
         const val CAMERA_DIR = "camera"
         const val SHARED_DIR = "shared"
         const val MAX_CHARSET_INPUT = 512

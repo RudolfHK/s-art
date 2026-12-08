@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -62,6 +61,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -101,25 +102,23 @@ fun SArtScreen(viewModel: MainViewModel) {
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(viewModel::loadImage)
     }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
-        val uri = cameraUri
-        if (saved && uri != null) viewModel.loadImage(uri)
-    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture(), viewModel::onCameraResult)
     val onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     val onTakePhoto = {
         try {
-            val uri = viewModel.newCameraUri()
-            cameraUri = uri
-            takePhoto.launch(uri)
+            takePhoto.launch(viewModel.newCameraUri())
         } catch (e: ActivityNotFoundException) {
             showMessage(R.string.msg_no_camera)
         }
     }
 
     // --- Output ----------------------------------------------------------------------------
-    val saveImage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+    // Android 10+ saves straight into the gallery; Android 9 asks where to save instead.
+    val saveWithPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         uri?.let(viewModel::saveImage)
+    }
+    val onSaveImage = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) viewModel.saveToPhotos() else saveWithPicker.launch("ascii-art.png")
     }
 
     LaunchedEffect(viewModel) {
@@ -165,7 +164,7 @@ fun SArtScreen(viewModel: MainViewModel) {
                         context.startShare(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, art.toText()))
                     },
                     onShareImage = viewModel::shareImage,
-                    onSaveImage = { saveImage.launch("ascii-art.png") },
+                    onSaveImage = onSaveImage,
                 )
             }
         },
@@ -188,6 +187,7 @@ fun SArtScreen(viewModel: MainViewModel) {
                     onCharsetChange = viewModel::setCharset,
                     onColumnsChange = viewModel::setColumns,
                     onInvertChange = viewModel::setInvert,
+                    onColorChange = viewModel::setColor,
                     modifier = modifier,
                 )
             }
@@ -257,6 +257,7 @@ private fun Controls(
     onCharsetChange: (String) -> Unit,
     onColumnsChange: (Int) -> Unit,
     onInvertChange: (Boolean) -> Unit,
+    onColorChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -309,12 +310,13 @@ private fun Controls(
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.width), style = MaterialTheme.typography.labelLarge)
+            // The live "columns × rows" readout labels the slider; the name is for screen readers.
+            val widthLabel = stringResource(R.string.width)
             Slider(
                 value = state.columns.toFloat(),
                 onValueChange = { onColumnsChange(it.roundToInt()) },
                 valueRange = SettingsStore.MIN_COLUMNS.toFloat()..SettingsStore.MAX_COLUMNS.toFloat(),
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                modifier = Modifier.weight(1f).semantics { contentDescription = widthLabel },
             )
             Text(
                 text = stringResource(R.string.width_value, state.columns, state.art?.rows ?: 0),
@@ -324,6 +326,9 @@ private fun Controls(
                 modifier = Modifier.widthIn(min = 72.dp),
             )
             Spacer(Modifier.width(8.dp))
+            FilledTonalIconToggleButton(checked = state.color, onCheckedChange = onColorChange) {
+                Icon(painterResource(R.drawable.ic_color), stringResource(R.string.color))
+            }
             FilledTonalIconToggleButton(checked = state.invert, onCheckedChange = onInvertChange) {
                 Icon(painterResource(R.drawable.ic_invert), stringResource(R.string.invert))
             }

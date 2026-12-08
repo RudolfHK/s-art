@@ -14,7 +14,7 @@
     <string name="action_share">Share</string>
     <string name="action_share_text">Share as text</string>
     <string name="action_share_image">Share as image</string>
-    <string name="action_save_image">Save image</string>
+    <string name="action_save_image">Save to Photos</string>
     <string name="preview_description">ASCII art preview, %1$d by %2$d characters. Pinch to zoom.</string>
 
     <!-- Controls -->
@@ -27,6 +27,7 @@
     <string name="width">Width</string>
     <string name="width_value">%1$d × %2$d</string>
     <string name="invert">Invert</string>
+    <string name="color">Colour</string>
 
     <string name="preset_classic">Classic</string>
     <string name="preset_detailed">Detailed</string>
@@ -37,6 +38,7 @@
     <!-- Messages -->
     <string name="msg_copied">Copied to clipboard</string>
     <string name="msg_saved">Image saved</string>
+    <string name="msg_saved_to_photos">Saved to Photos (Pictures/S-Art)</string>
     <string name="msg_open_failed">Couldn\'t open that image</string>
     <string name="msg_export_failed">Couldn\'t create the image</string>
     <string name="msg_no_camera">No camera app found</string>
