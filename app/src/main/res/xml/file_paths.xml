@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Photos taken with the camera app. -->
+    <cache-path name="camera" path="camera/" />
+    <!-- PNG exports handed to the share sheet. -->
+    <cache-path name="shared" path="shared/" />
+</paths>

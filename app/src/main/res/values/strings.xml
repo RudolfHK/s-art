@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">S-Art</string>
+    <string name="share_target_label">Make ASCII art</string>
+
+    <!-- Image input -->
+    <string name="action_pick_image">Choose image</string>
+    <string name="action_take_photo">Take photo</string>
+    <string name="empty_title">Turn any picture into ASCII art</string>
+    <string name="empty_body">Pick a photo, then choose which characters to draw with.</string>
+
+    <!-- Output -->
+    <string name="action_copy">Copy text</string>
+    <string name="action_share">Share</string>
+    <string name="action_share_text">Share as text</string>
+    <string name="action_share_image">Share as image</string>
+    <string name="action_save_image">Save image</string>
+    <string name="preview_description">ASCII art preview, %1$d by %2$d characters. Pinch to zoom.</string>
+
+    <!-- Controls -->
+    <string name="characters">Characters</string>
+    <string name="characters_hint">Type any characters</string>
+    <string name="characters_clear">Clear characters</string>
+    <string name="characters_order">Light → dense: %1$s</string>
+    <string name="characters_rejected">Skipped (don\'t fit the grid): %1$s</string>
+    <string name="characters_too_few">Enter at least two different characters</string>
+    <string name="width">Width</string>
+    <string name="width_value">%1$d × %2$d</string>
+    <string name="invert">Invert</string>
+
+    <string name="preset_classic">Classic</string>
+    <string name="preset_detailed">Detailed</string>
+    <string name="preset_blocks">Blocks</string>
+    <string name="preset_dots">Dots</string>
+    <string name="preset_binary">Binary</string>
+
+    <!-- Messages -->
+    <string name="msg_copied">Copied to clipboard</string>
+    <string name="msg_saved">Image saved</string>
+    <string name="msg_open_failed">Couldn\'t open that image</string>
+    <string name="msg_export_failed">Couldn\'t create the image</string>
+    <string name="msg_no_camera">No camera app found</string>
+    <string name="share_chooser_title">Share ASCII art</string>
+</resources>

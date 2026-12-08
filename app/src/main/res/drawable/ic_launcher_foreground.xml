@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Halftone grid: dots grow from light to dense, like an ASCII character ramp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M31.50,31.50h3.00v3.00h-3.00zM44.70,30.70h4.60v4.60h-4.60zM57.90,29.90h6.20v6.20h-6.20zM71.10,29.10h7.80v7.80h-7.80zM30.70,44.70h4.60v4.60h-4.60zM43.90,43.90h6.20v6.20h-6.20zM57.10,43.10h7.80v7.80h-7.80zM70.30,42.30h9.40v9.40h-9.40zM29.90,57.90h6.20v6.20h-6.20zM43.10,57.10h7.80v7.80h-7.80zM56.30,56.30h9.40v9.40h-9.40zM69.50,55.50h11.00v11.00h-11.00zM29.10,71.10h7.80v7.80h-7.80zM42.30,70.30h9.40v9.40h-9.40zM55.50,69.50h11.00v11.00h-11.00zM68.70,68.70h12.60v12.60h-12.60z" />
+</vector>
